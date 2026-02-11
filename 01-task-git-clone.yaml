@@ -1,0 +1,79 @@
+# =============================================================================
+# TASK: git-clone
+# Clones the GitHub repo. Uses the github-credentials secret (user aaa/bbb).
+# We use the official Tekton Hub git-clone task pattern here inline.
+# =============================================================================
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+  namespace: tekton-pipelines
+spec:
+  params:
+    - name: url
+      type: string
+      description: GitHub repo URL
+    - name: revision
+      type: string
+      default: main
+      description: Branch, tag, or commit SHA
+    - name: deleteExisting
+      type: string
+      default: "true"
+  workspaces:
+    - name: output
+      description: Workspace where the repo is cloned into
+    - name: basic-auth
+      optional: true
+      description: Secret with username/password for private repos
+  results:
+    - name: commit
+      description: The precise commit SHA that was fetched
+    - name: url
+      description: The URL of the cloned repo
+  steps:
+    - name: clone
+      image: alpine/git:2.40.1
+      env:
+        - name: PARAM_URL
+          value: $(params.url)
+        - name: PARAM_REVISION
+          value: $(params.revision)
+        - name: WORKSPACE_OUTPUT_PATH
+          value: $(workspaces.output.path)
+        - name: WORKSPACE_BASIC_AUTH_BOUND
+          value: $(workspaces.basic-auth.bound)
+        - name: WORKSPACE_BASIC_AUTH_PATH
+          value: $(workspaces.basic-auth.path)
+      script: |
+        #!/bin/sh
+        set -eu
+
+        # Configure git credentials from the basic-auth workspace
+        if [ "${WORKSPACE_BASIC_AUTH_BOUND}" = "true" ]; then
+          GIT_USER=$(cat "${WORKSPACE_BASIC_AUTH_PATH}/username")
+          GIT_PASS=$(cat "${WORKSPACE_BASIC_AUTH_PATH}/password")
+          git config --global credential.helper store
+          echo "https://${GIT_USER}:${GIT_PASS}@github.com" > ~/.git-credentials
+        fi
+
+        if [ "${deleteExisting}" = "true" ] && [ -d "${WORKSPACE_OUTPUT_PATH}/.git" ]; then
+          rm -rf "${WORKSPACE_OUTPUT_PATH}"
+          mkdir -p "${WORKSPACE_OUTPUT_PATH}"
+        fi
+
+        cd "${WORKSPACE_OUTPUT_PATH}"
+        git init
+        git remote add origin "${PARAM_URL}"
+        git fetch --depth=1 origin "${PARAM_REVISION}"
+        git checkout FETCH_HEAD
+
+        RESULT_SHA="$(git rev-parse HEAD)"
+        echo -n "${RESULT_SHA}" > $(results.commit.path)
+        echo -n "${PARAM_URL}"  > $(results.url.path)
+
+        echo "Cloned ${PARAM_URL}@${PARAM_REVISION} -> ${RESULT_SHA}"
+      env:
+        - name: deleteExisting
+          value: $(params.deleteExisting)

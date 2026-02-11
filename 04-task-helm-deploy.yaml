@@ -1,0 +1,99 @@
+# =============================================================================
+# TASK: helm-deploy
+# Runs `helm upgrade --install` to deploy the newly built image.
+# The chart lives in the repo at ./helm/hello (configurable).
+# Uses kubeconfig from secret for remote clusters, or in-cluster RBAC.
+# =============================================================================
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: helm-deploy
+  namespace: tekton-pipelines
+spec:
+  params:
+    - name: RELEASE_NAME
+      type: string
+      description: Helm release name
+      default: hello
+    - name: CHART_PATH
+      type: string
+      description: Path to the Helm chart inside the source workspace
+      default: ./helm/hello
+    - name: NAMESPACE
+      type: string
+      description: Kubernetes namespace to deploy into
+      default: production
+    - name: IMAGE
+      type: string
+      description: Docker image (without tag)
+    - name: IMAGE_TAG
+      type: string
+      description: Docker image tag (commit SHA)
+    - name: VALUES_FILE
+      type: string
+      description: Values file to use (relative to chart path)
+      default: values.yaml
+    - name: HELM_IMAGE
+      type: string
+      default: alpine/helm:3.14.4
+  workspaces:
+    - name: source
+      description: Workspace containing the Helm chart
+    - name: kubeconfig
+      optional: true
+      description: Optional kubeconfig secret for remote cluster access
+  results:
+    - name: HELM_RELEASE_STATUS
+      description: Status of the Helm release after deploy
+  steps:
+    - name: helm-upgrade-install
+      image: $(params.HELM_IMAGE)
+      env:
+        - name: KUBECONFIG
+          value: $(workspaces.kubeconfig.path)/kubeconfig
+        - name: HELM_NAMESPACE
+          value: $(params.NAMESPACE)
+      script: |
+        #!/bin/sh
+        set -eu
+
+        # If kubeconfig workspace not bound, rely on in-cluster SA token
+        if [ ! -f "${KUBECONFIG}" ]; then
+          unset KUBECONFIG
+        fi
+
+        echo "=========================================="
+        echo " Helm deploy"
+        echo " Release:   $(params.RELEASE_NAME)"
+        echo " Namespace: $(params.NAMESPACE)"
+        echo " Image:     $(params.IMAGE):$(params.IMAGE_TAG)"
+        echo "=========================================="
+
+        # Ensure target namespace exists
+        kubectl get namespace "$(params.NAMESPACE)" \
+          || kubectl create namespace "$(params.NAMESPACE)"
+
+        helm upgrade --install "$(params.RELEASE_NAME)" \
+          "$(workspaces.source.path)/$(params.CHART_PATH)" \
+          --namespace "$(params.NAMESPACE)" \
+          --create-namespace \
+          --values "$(workspaces.source.path)/$(params.CHART_PATH)/$(params.VALUES_FILE)" \
+          --set image.repository="$(params.IMAGE)" \
+          --set image.tag="$(params.IMAGE_TAG)" \
+          --set image.pullPolicy=Always \
+          --atomic \
+          --timeout 5m \
+          --wait
+
+        STATUS=$(helm status "$(params.RELEASE_NAME)" \
+          --namespace "$(params.NAMESPACE)" \
+          --output json | grep -o '"status":"[^"]*"' | head -1)
+
+        echo "Deploy status: ${STATUS}"
+        echo -n "${STATUS}" > $(results.HELM_RELEASE_STATUS.path)
+
+        echo ""
+        echo "Deployed pods:"
+        kubectl get pods -n "$(params.NAMESPACE)" \
+          -l "app.kubernetes.io/name=$(params.RELEASE_NAME)"

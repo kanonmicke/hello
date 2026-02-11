@@ -1,0 +1,69 @@
+# =============================================================================
+# RBAC
+# ServiceAccount that runs the pipeline + permissions to deploy via Helm
+# =============================================================================
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tekton-pipeline-sa
+  namespace: tekton-pipelines
+secrets:
+  - name: github-credentials
+  - name: registry-credentials
+  - name: docker-config
+
+---
+# Allow the SA to manage resources in the target deploy namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tekton-helm-deployer
+rules:
+  - apiGroups: ["", "apps", "extensions", "networking.k8s.io", "batch"]
+    resources:
+      - pods
+      - services
+      - endpoints
+      - deployments
+      - replicasets
+      - configmaps
+      - secrets
+      - serviceaccounts
+      - ingresses
+      - jobs
+      - namespaces
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tekton-helm-deployer-binding
+subjects:
+  - kind: ServiceAccount
+    name: tekton-pipeline-sa
+    namespace: tekton-pipelines
+roleRef:
+  kind: ClusterRole
+  name: tekton-helm-deployer
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# Allow Tekton itself to create TaskRuns/PipelineRuns
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tekton-triggers-binding
+  namespace: tekton-pipelines
+subjects:
+  - kind: ServiceAccount
+    name: tekton-pipeline-sa
+    namespace: tekton-pipelines
+roleRef:
+  kind: ClusterRole
+  name: tekton-triggers-eventlistener-roles
+  apiGroup: rbac.authorization.k8s.io

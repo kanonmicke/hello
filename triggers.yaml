@@ -1,0 +1,161 @@
+# =============================================================================
+# TEKTON TRIGGERS
+# Automatically fires the pipeline on a GitHub push event.
+#
+# Flow:
+#   GitHub push → webhook → EventListener (port 8080)
+#               → TriggerBinding (extracts git-url, revision, commit SHA)
+#               → TriggerTemplate (creates PipelineRun with those params)
+#
+# After deploying, expose the EventListener and register the URL as a
+# GitHub webhook (Settings → Webhooks) with secret "bbb".
+# =============================================================================
+
+---
+# Secret used to validate incoming GitHub webhook payloads
+apiVersion: v1
+kind: Secret
+metadata:
+  name: github-webhook-secret
+  namespace: tekton-pipelines
+type: Opaque
+stringData:
+  secretToken: bbb   # Must match what you configure in GitHub webhook settings
+
+---
+# TriggerBinding: maps GitHub push payload fields to pipeline params
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: github-push-binding
+  namespace: tekton-pipelines
+spec:
+  params:
+    - name: git-url
+      value: $(body.repository.clone_url)
+    - name: git-revision
+      value: $(body.ref)                           # refs/heads/main
+    - name: git-commit
+      value: $(body.head_commit.id)                # full SHA — used as image tag
+    - name: git-commit-short
+      value: $(body.head_commit.id[0:7])           # short SHA
+
+---
+# TriggerTemplate: creates a PipelineRun for each matching event
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: java-cicd-trigger-template
+  namespace: tekton-pipelines
+spec:
+  params:
+    - name: git-url
+    - name: git-revision
+    - name: git-commit
+    - name: git-commit-short
+
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        generateName: java-cicd-run-   # Unique name per run
+        namespace: tekton-pipelines
+        labels:
+          tekton.dev/pipeline: java-ci-cd
+          git-commit: $(tt.params.git-commit-short)
+      spec:
+        pipelineRef:
+          name: java-ci-cd
+
+        serviceAccountName: tekton-pipeline-sa
+
+        params:
+          - name: git-url
+            value: $(tt.params.git-url)
+          - name: git-revision
+            value: $(tt.params.git-commit)    # Use exact SHA for reproducibility
+          - name: image-name
+            value: docker.io/aaa/hello  # ← Change to your registry/repo
+          - name: image-tag
+            value: $(tt.params.git-commit-short)
+          - name: helm-release-name
+            value: hello
+          - name: deploy-namespace
+            value: production
+
+        workspaces:
+          - name: shared-data
+            persistentVolumeClaim:
+              claimName: pipeline-shared-workspace
+          - name: github-creds
+            secret:
+              secretName: github-credentials
+          - name: docker-cfg
+            secret:
+              secretName: docker-config
+          - name: kubeconfig
+            secret:
+              secretName: kubeconfig-secret
+
+        timeouts:
+          pipeline: 30m    # Fail the whole pipeline if it takes longer than 30 min
+
+---
+# Trigger: wires binding + template together, validates webhook signature
+apiVersion: triggers.tekton.dev/v1beta1
+kind: Trigger
+metadata:
+  name: github-push-trigger
+  namespace: tekton-pipelines
+spec:
+  interceptors:
+    - ref:
+        name: github
+        kind: ClusterInterceptor
+      params:
+        - name: secretRef
+          value:
+            secretName: github-webhook-secret
+            secretKey: secretToken
+        - name: eventTypes
+          value: ["push"]
+    # Only trigger on pushes to main branch
+    - ref:
+        name: cel
+        kind: ClusterInterceptor
+      params:
+        - name: filter
+          value: "body.ref == 'refs/heads/main'"
+  bindings:
+    - ref: github-push-binding
+  template:
+    ref: java-cicd-trigger-template
+
+---
+# EventListener: the HTTP server that receives webhook calls
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: github-event-listener
+  namespace: tekton-pipelines
+spec:
+  serviceAccountName: tekton-pipeline-sa
+  triggers:
+    - triggerRef: github-push-trigger
+
+---
+# Expose EventListener via LoadBalancer (or use NodePort/Ingress)
+apiVersion: v1
+kind: Service
+metadata:
+  name: el-github-event-listener
+  namespace: tekton-pipelines
+spec:
+  selector:
+    app.kubernetes.io/managed-by: EventListener
+    app.kubernetes.io/part-of: Triggers
+    eventlistener: github-event-listener
+  ports:
+    - port: 8080
+      targetPort: 8080
+  type: LoadBalancer   # Change to NodePort or ClusterIP + Ingress if preferred

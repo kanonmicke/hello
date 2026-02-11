@@ -1,0 +1,52 @@
+# =============================================================================
+# MANUAL PIPELINE RUN
+# Use this to trigger the pipeline manually without a GitHub webhook.
+# Apply with:  kubectl apply -f manual-pipelinerun.yaml
+# Watch with:  tkn pipelinerun logs --last -f -n tekton-pipelines
+# =============================================================================
+
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  name: java-cicd-manual-run-001     # Increment or use generateName for repeated runs
+  namespace: tekton-pipelines
+spec:
+  pipelineRef:
+    name: java-ci-cd
+
+  serviceAccountName: tekton-pipeline-sa
+
+  params:
+    - name: git-url
+      value: https://github.com/kanonmicke/hello    # ← Your GitHub repo
+    - name: git-revision
+      value: main
+    - name: image-name
+      value: docker.io/aaa/hello             # ← Your Docker Hub image
+    - name: image-tag
+      value: manual-001
+    - name: helm-release-name
+      value: hello
+    - name: deploy-namespace
+      value: production
+    - name: maven-image
+      value: maven:3.9.6-eclipse-temurin-21
+    - name: context-dir
+      value: "."
+
+  workspaces:
+    - name: shared-data
+      persistentVolumeClaim:
+        claimName: pipeline-shared-workspace
+    - name: github-creds
+      secret:
+        secretName: github-credentials
+    - name: docker-cfg
+      secret:
+        secretName: docker-config
+    - name: kubeconfig
+      secret:
+        secretName: kubeconfig-secret
+
+  timeouts:
+    pipeline: 30m

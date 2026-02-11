@@ -1,0 +1,153 @@
+# =============================================================================
+# PIPELINE: java-ci-cd
+# Chains: clone → test+build → image → deploy
+#
+#  Workspaces used:
+#    shared-data    - PVC shared between all tasks (source code + built JAR)
+#    github-creds   - Secret: github-credentials  (git clone auth)
+#    docker-cfg     - Secret: docker-config        (kaniko push auth)
+#    kubeconfig     - Secret: kubeconfig-secret    (helm deploy auth)
+# =============================================================================
+
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: java-ci-cd
+  namespace: tekton-pipelines
+spec:
+  # ── Parameters ─────────────────────────────────────────────────────────────
+  params:
+    - name: git-url
+      type: string
+      description: GitHub repository URL
+      default: https://github.com/kanonmicke/hello
+
+    - name: git-revision
+      type: string
+      description: Branch, tag, or commit to build
+      default: main
+
+    - name: image-name
+      type: string
+      description: "Docker image to build, e.g. docker.io/aaa/hello"
+      default: docker.io/aaa/hello
+
+    - name: image-tag
+      type: string
+      description: Image tag — auto-set to commit SHA by EventListener
+      default: latest
+
+    - name: helm-release-name
+      type: string
+      default: hello
+
+    - name: deploy-namespace
+      type: string
+      default: production
+
+    - name: maven-image
+      type: string
+      default: maven:3.9.6-eclipse-temurin-21
+
+    - name: context-dir
+      type: string
+      default: "."
+      description: Subdir in repo containing pom.xml (use "." for root)
+
+  # ── Workspaces ──────────────────────────────────────────────────────────────
+  workspaces:
+    - name: shared-data       # PVC — cloned source AND built artifact live here
+    - name: github-creds      # Secret: github-credentials
+    - name: docker-cfg        # Secret: docker-config
+    - name: kubeconfig        # Secret: kubeconfig-secret
+
+  # ── Results ─────────────────────────────────────────────────────────────────
+  results:
+    - name: commit-sha
+      description: Git commit SHA that was built and deployed
+      value: $(tasks.clone-repo.results.commit)
+    - name: image-digest
+      description: SHA256 digest of the pushed image
+      value: $(tasks.build-image.results.IMAGE_DIGEST)
+    - name: deploy-status
+      description: Helm release status after deploy
+      value: $(tasks.deploy-app.results.HELM_RELEASE_STATUS)
+
+  # ── Tasks ────────────────────────────────────────────────────────────────────
+  tasks:
+
+    # ── 1. Clone ──────────────────────────────────────────────────────────────
+    - name: clone-repo
+      taskRef:
+        name: git-clone
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+      workspaces:
+        - name: output
+          workspace: shared-data
+        - name: basic-auth
+          workspace: github-creds
+
+    # ── 2. Test + Build ───────────────────────────────────────────────────────
+    - name: test-and-build
+      taskRef:
+        name: maven-test-build
+      runAfter:
+        - clone-repo
+      params:
+        - name: MAVEN_IMAGE
+          value: $(params.maven-image)
+        - name: CONTEXT_DIR
+          value: $(params.context-dir)
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # ── 3. Build & Push Image ─────────────────────────────────────────────────
+    - name: build-image
+      taskRef:
+        name: kaniko-build-push
+      runAfter:
+        - test-and-build
+      params:
+        - name: IMAGE
+          value: $(params.image-name)
+        - name: IMAGE_TAG
+          value: $(params.image-tag)
+        - name: DOCKERFILE
+          value: Dockerfile
+        - name: CONTEXT
+          value: $(params.context-dir)
+      workspaces:
+        - name: source
+          workspace: shared-data
+        - name: docker-config
+          workspace: docker-cfg
+
+    # ── 4. Helm Deploy ────────────────────────────────────────────────────────
+    - name: deploy-app
+      taskRef:
+        name: helm-deploy
+      runAfter:
+        - build-image
+      params:
+        - name: RELEASE_NAME
+          value: $(params.helm-release-name)
+        - name: NAMESPACE
+          value: $(params.deploy-namespace)
+        - name: IMAGE
+          value: $(params.image-name)
+        - name: IMAGE_TAG
+          value: $(params.image-tag)
+        - name: CHART_PATH
+          value: helm/hello
+        - name: VALUES_FILE
+          value: values.yaml
+      workspaces:
+        - name: source
+          workspace: shared-data
+        - name: kubeconfig
+          workspace: kubeconfig

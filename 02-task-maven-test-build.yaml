@@ -1,0 +1,104 @@
+# =============================================================================
+# TASK: maven-test-build
+# Runs: mvn test  (unit tests)
+#       mvn package -DskipTests  (produces target/*.jar)
+# Uses a Maven cache workspace to speed up repeated runs.
+# =============================================================================
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: maven-test-build
+  namespace: tekton-pipelines
+spec:
+  params:
+    - name: MAVEN_IMAGE
+      type: string
+      default: maven:3.9.6-eclipse-temurin-21
+      description: Maven Docker image to use
+    - name: GOALS_TEST
+      type: string
+      default: "test"
+      description: Maven goals for the test phase
+    - name: GOALS_BUILD
+      type: string
+      default: "package -DskipTests"
+      description: Maven goals for the build phase
+    - name: MAVEN_MIRROR_URL
+      type: string
+      default: ""
+      description: Optional Maven mirror/Nexus URL
+    - name: CONTEXT_DIR
+      type: string
+      default: "."
+      description: Subdirectory in repo that contains pom.xml
+  workspaces:
+    - name: source
+      description: Workspace with cloned source code
+    - name: maven-cache
+      description: Local Maven repository cache (.m2)
+      optional: true
+  results:
+    - name: jar-path
+      description: Relative path to the built JAR inside the source workspace
+  steps:
+    # ── Step 1: Run unit tests ──────────────────────────────────────────────
+    - name: unit-tests
+      image: $(params.MAVEN_IMAGE)
+      workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
+      env:
+        - name: MAVEN_OPTS
+          value: "-XX:+TieredCompilation -XX:TieredStopAtLevel=1"
+      volumeMounts:
+        - name: m2-cache
+          mountPath: /root/.m2
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+
+        MIRROR_ARGS=""
+        if [ -n "$(params.MAVEN_MIRROR_URL)" ]; then
+          MIRROR_ARGS="-Dmaven.repo.remote=$(params.MAVEN_MIRROR_URL)"
+        fi
+
+        echo "=========================================="
+        echo " Running unit tests"
+        echo "=========================================="
+        mvn $(params.GOALS_TEST) ${MIRROR_ARGS} \
+          --batch-mode \
+          --no-transfer-progress \
+          -Dstyle.color=never
+
+        echo "Tests passed ✓"
+
+    # ── Step 2: Build the JAR ───────────────────────────────────────────────
+    - name: build-jar
+      image: $(params.MAVEN_IMAGE)
+      workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
+      env:
+        - name: MAVEN_OPTS
+          value: "-XX:+TieredCompilation -XX:TieredStopAtLevel=1"
+      volumeMounts:
+        - name: m2-cache
+          mountPath: /root/.m2
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+
+        echo "=========================================="
+        echo " Building JAR"
+        echo "=========================================="
+        mvn $(params.GOALS_BUILD) \
+          --batch-mode \
+          --no-transfer-progress \
+          -Dstyle.color=never
+
+        # Find the jar and write its relative path to results
+        JAR=$(find target -maxdepth 1 -name "*.jar" ! -name "*sources*" ! -name "*javadoc*" | head -1)
+        echo "Built: ${JAR}"
+        echo -n "${JAR}" > $(results.jar-path.path)
+
+  volumes:
+    - name: m2-cache
+      # Uses the maven-cache workspace if bound, otherwise an emptyDir (no persistence)
+      emptyDir: {}

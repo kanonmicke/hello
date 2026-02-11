@@ -1,0 +1,59 @@
+# =============================================================================
+# TASK: kaniko-build-push
+# Builds the Docker image using Kaniko (no Docker daemon needed in cluster)
+# and pushes it to the registry with credentials from docker-config secret.
+# =============================================================================
+
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: kaniko-build-push
+  namespace: tekton-pipelines
+spec:
+  params:
+    - name: IMAGE
+      type: string
+      description: "Full image name to build and push, e.g. docker.io/aaa/myapp"
+    - name: IMAGE_TAG
+      type: string
+      default: latest
+      description: Tag for the image (use git commit SHA for traceability)
+    - name: DOCKERFILE
+      type: string
+      default: ./Dockerfile
+      description: Path to the Dockerfile, relative to the source workspace root
+    - name: CONTEXT
+      type: string
+      default: ./
+      description: Build context path, relative to the source workspace root
+    - name: EXTRA_ARGS
+      type: array
+      default: []
+      description: Extra arguments to pass to Kaniko executor
+  workspaces:
+    - name: source
+      description: Workspace with cloned source and built JAR
+    - name: docker-config
+      description: Workspace containing docker config.json (from docker-config secret)
+  results:
+    - name: IMAGE_DIGEST
+      description: Digest of the built image
+    - name: IMAGE_URL
+      description: Full image URL including tag
+  steps:
+    - name: build-and-push
+      image: gcr.io/kaniko-project/executor:v1.21.0
+      args:
+        - --dockerfile=$(workspaces.source.path)/$(params.DOCKERFILE)
+        - --context=$(workspaces.source.path)/$(params.CONTEXT)
+        - --destination=$(params.IMAGE):$(params.IMAGE_TAG)
+        - --destination=$(params.IMAGE):latest
+        - --cache=true
+        - --cache-ttl=24h
+        - --digest-file=$(results.IMAGE_DIGEST.path)
+        - $(params.EXTRA_ARGS)
+      env:
+        - name: DOCKER_CONFIG
+          value: $(workspaces.docker-config.path)
+      securityContext:
+        runAsUser: 0  # Kaniko requires root

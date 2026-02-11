@@ -1,0 +1,18 @@
+# =============================================================================
+# PERSISTENT VOLUME CLAIM
+# Shared workspace between pipeline tasks. All tasks (clone, build, image,
+# deploy) read/write through this PVC. Size: 2Gi is enough for most Java apps.
+# =============================================================================
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pipeline-shared-workspace
+  namespace: tekton-pipelines
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+  # storageClassName: standard   # Uncomment and set to your storage class if needed
